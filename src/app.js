@@ -322,6 +322,23 @@ function answerSource(a){
   if(a.manualAt) return 'Set by '+(a.manualBy?String(a.manualBy).split('@')[0]:'hand')+', '+when(a.manualAt);
   return '';
 }
+const ANS_LABEL={out:'Out',AM:'AM only',PM:'PM only',both:'Both'};
+function applyAvail(m,k){
+  const w=editableWeek(); const a=w.avail[m]=w.avail[m]||{};
+  if(answerOf(a)===k){ delete w.avail[m]; touchWeek(); render(); toast('Cleared. Moved back to “Waiting on.”'); return; }
+  a.AM=(k==='AM'||k==='both'); a.PM=(k==='PM'||k==='both'); a.manualAt=Date.now(); a.manualBy=S.me||null;
+  SVCS.forEach(sv=>{ if(!a[sv]) delete a['req'+sv]; }); touchWeek(); render();
+}
+function confirmOverride(m,k,cur){
+  const person=S.members.find(x=>x.id===m); const name=person?person.name:'This person';
+  const was=ANS_LABEL[answerOf(cur)]||'an answer';
+  const when=new Date(cur.answeredAt).toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit'});
+  const clearing=answerOf(cur)===k;
+  openSheet('Change their answer?', `<p style="margin:0;font-size:15px;line-height:1.45"><strong>${esc(name)}</strong> answered <strong>${esc(was)}</strong> themselves through the group chat link (${esc(when)}).</p>
+    <p class="hint" style="margin:0">${clearing?'Clearing it moves them back to “Waiting on.”':`Change it to <strong>${esc(ANS_LABEL[k])}</strong>? Only do this if they told you their plans changed.`}</p>
+    <div class="actions"><button class="btn" data-act="close">Keep their answer</button><button class="btn primary" id="ov-go">${clearing?'Clear it':'Change to '+esc(ANS_LABEL[k])}</button></div>`,
+  body=>{ body.querySelector('#ov-go').onclick=()=>{ closeSheet(); applyAvail(m,k); }; });
+}
 function answerOf(a){
   if(!a) return null;
   if(!(a.answeredAt||a.manualAt||a.AM||a.PM)) return null;
@@ -873,10 +890,11 @@ const ACTS={
   openweek:el=>{ flushWeek(); S.date=el.dataset.v; S.tab='sunday'; S.mode='sched'; render(); scrollTo(0,0); },
   mode:el=>{ S.mode=el.dataset.v; S.editMap=false; render(); },
   svc:el=>{ S.svc=el.dataset.v; render(); },
-  av4:el=>{ if(!guard()) return; const w=editableWeek(), m=el.dataset.m, k=el.dataset.v; const a=w.avail[m]=w.avail[m]||{};
-    if(answerOf(a)===k){ delete w.avail[m]; touchWeek(); render(); toast('Cleared. Moved back to “Waiting on.”'); return; }
-    a.AM=(k==='AM'||k==='both'); a.PM=(k==='PM'||k==='both'); a.manualAt=Date.now(); a.manualBy=S.me||null;
-    SVCS.forEach(sv=>{ if(!a[sv]) delete a['req'+sv]; }); touchWeek(); render(); },
+  av4:el=>{ if(!guard()) return; const m=el.dataset.m, k=el.dataset.v;
+    const cur=(week().avail||{})[m];
+    const fromLink=cur&&cur.answeredAt&&(!cur.manualAt||cur.answeredAt>=cur.manualAt);
+    if(fromLink&&answerOf(cur)){ confirmOverride(m,k,cur); return; }
+    applyAvail(m,k); },
   final:()=>{ if(!guard()) return; const w=editableWeek(); w.final=!w.final; w.finalAt=w.final?Date.now():null; w.finalBy=w.final?(S.me||null):null; touchWeek(); render(); toast(w.final?'Marked final. It will send Saturday at 8:30 PM.':'No longer final. It won’t send automatically.'); },
   showmap:()=>{ S.showMap=!S.showMap; S.editMap=false; render(); },
   av:el=>{ if(!guard()) return; const w=editableWeek(), m=el.dataset.m, s=el.dataset.s; w.avail[m]=w.avail[m]||{}; w.avail[m][s]=!w.avail[m][s]; if(!w.avail[m][s]) delete w.avail[m]['req'+s]; touchWeek(); render(); },
