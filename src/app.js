@@ -51,16 +51,36 @@ async function write(fn){ if(!S.db) return false; try{ await withRetry(fn); retu
 function guard(){ if(!S.canWrite){ toast('You have view-only access.'); return false; } return true; }
 
 /* ---------- week saving (debounced, one write at a time) ---------- */
+// Saving merges: only the parts changed on this device are written over the
+// latest server copy, so answers that came in through the group chat link (or
+// from another phone) while this copy was open are never overwritten.
 const localW = new WeakSet();
+const baseOf = new WeakMap();
 let wTimer=null, wSeq=0, wSaved=0, wDate=null, wChain=Promise.resolve();
+const clone=x=>x===undefined?undefined:JSON.parse(JSON.stringify(x));
+function normWeek(b, date){ b=b||{}; return {...clone(b), date, avail:clone(b.avail)||{}, sched:{AM:{},PM:{},...(clone(b.sched)||{})}, locks:{AM:{},PM:{},...(clone(b.locks)||{})}, med:{...(clone(b.med)||{})}, sup:{...(clone(b.sup)||{})}, generatedAt:b.generatedAt||null}; }
 function editableWeek(){
   let w=S.weeks[S.date];
   if(!w || !localW.has(w)){
-    const b = w ? JSON.parse(JSON.stringify(w)) : {};
-    w = {...b, date:S.date, avail:b.avail||{}, sched:{AM:{},PM:{},...(b.sched||{})}, locks:{AM:{},PM:{},...(b.locks||{})}, med:{...(b.med||{})}, generatedAt:b.generatedAt||null};
-    localW.add(w); S.weeks[S.date]=w;
+    const n=normWeek(w, S.date);
+    w=clone(n); localW.add(w); baseOf.set(w, n); S.weeks[S.date]=w;
   }
   return w;
+}
+const NESTED=['avail','sched','locks','med','sup'];
+function mergeWeek(server, base, local){
+  const J=x=>JSON.stringify(x===undefined?null:x);
+  const out=normWeek(server, local.date);
+  new Set([...Object.keys(local), ...Object.keys(base)]).forEach(k=>{
+    if(k==='updatedAt'||k==='updatedBy') return;
+    if(NESTED.includes(k)){
+      const L=local[k]||{}, B=base[k]||{}; out[k]=out[k]||{};
+      new Set([...Object.keys(L), ...Object.keys(B)]).forEach(sk=>{
+        if(J(L[sk])!==J(B[sk])){ if(L[sk]===undefined) delete out[k][sk]; else out[k][sk]=clone(L[sk]); }
+      });
+    } else if(J(local[k])!==J(base[k])) out[k]=clone(local[k]);
+  });
+  return out;
 }
 function touchWeek(){ wSeq++; wDate=S.date; clearTimeout(wTimer); wTimer=setTimeout(flushWeek,450); }
 function isDirty(date){ return wDate===date && wSaved<wSeq; }
@@ -68,10 +88,16 @@ function flushWeek(){
   clearTimeout(wTimer);
   if(!wDate || wSaved>=wSeq || !S.db) return wChain;
   const date=wDate, seq=wSeq, w=S.weeks[date];
-  const body = JSON.parse(JSON.stringify({...w, date, avail:w.avail, sched:w.sched, locks:w.locks, med:w.med||{}, generatedAt:w.generatedAt||null, final:!!w.final, updatedAt:Date.now(), updatedBy:S.me||null}));
   wChain = wChain.then(async()=>{
-    try{ await withRetry(()=>S.db.doc('weeks/'+date).set(body)); }
-    catch(e){ toast(errMsg(e)); }
+    try{
+      const base=baseOf.get(w)||normWeek({}, date);
+      let server; try{ server=await S.db.fresh('weeks/'+date); }catch{ server=clone(base); }
+      const merged=mergeWeek(server, base, w);
+      merged.date=date; merged.final=!!merged.final; merged.updatedAt=Date.now(); merged.updatedBy=S.me||null;
+      await withRetry(()=>S.db.doc('weeks/'+date).set(merged));
+      baseOf.set(w, clone(merged));
+      if(wSeq===seq && S.weeks[date]===w){ Object.keys(merged).forEach(k=>{ w[k]=clone(merged[k]); }); render(); }
+    }catch(e){ toast(errMsg(e)); }
     wSaved=Math.max(wSaved,seq);
   });
   return wChain;
@@ -289,6 +315,13 @@ function linkCardHtml(w, active){
     <pre class="text" id="link-msg" hidden>${esc(weeklyMessage(S.date, st))}</pre>`;
 }
 
+function answerSource(a){
+  if(!a) return '';
+  const when=t=>new Date(t).toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit'});
+  if(a.answeredAt&&(!a.manualAt||a.answeredAt>=a.manualAt)) return 'Link, '+when(a.answeredAt);
+  if(a.manualAt) return 'Set by '+(a.manualBy?String(a.manualBy).split('@')[0]:'hand')+', '+when(a.manualAt);
+  return '';
+}
 function answerOf(a){
   if(!a) return null;
   if(!(a.answeredAt||a.manualAt||a.AM||a.PM)) return null;
@@ -324,7 +357,7 @@ function viewSunday(v){
       const reqs=SVCS.filter(sv=>a['req'+sv]&&byId[a['req'+sv]]).map(sv=>sv+' '+byId[a['req'+sv]].code);
       const opt=(k,t)=>`<button data-act="av4" data-m="${m.id}" data-v="${k}" aria-pressed="${ans===k}" aria-label="${esc(m.name)}: ${t}">${t}</button>`;
       return `<li class="arow"><button class="aname" data-act="req" data-m="${m.id}"><span class="name">${esc(m.name)}</span>${m.armed?'<span class="dot" title="Armed" aria-label="Armed"></span>':''}
-          ${(reqs.length||qualText(m))?`<span class="asub">${esc([reqs.length?'Asked for '+reqs.join(', '):'', QUALS.filter(([k])=>m[k]).map(q=>q[2]).join(' · ')].filter(Boolean).join(' · '))}</span>`:''}</button>
+          ${(()=>{ const src=answerSource(a); const parts=[src, reqs.length?'Asked for '+reqs.join(', '):'', QUALS.filter(([k])=>m[k]).map(q=>q[2]).join(' · ')].filter(Boolean); return parts.length?`<span class="asub">${esc(parts.join(' · '))}</span>`:''; })()}</button>
         <div class="seg4" role="group" aria-label="${esc(m.name)} availability">${opt('out','Out')}${opt('AM','AM')}${opt('PM','PM')}${opt('both','Both')}</div></li>`;
     };
     const waiting=active.filter(m=>!answerOf(w.avail&&w.avail[m.id])), done=active.filter(m=>answerOf(w.avail&&w.avail[m.id]));
@@ -842,7 +875,7 @@ const ACTS={
   svc:el=>{ S.svc=el.dataset.v; render(); },
   av4:el=>{ if(!guard()) return; const w=editableWeek(), m=el.dataset.m, k=el.dataset.v; const a=w.avail[m]=w.avail[m]||{};
     if(answerOf(a)===k){ delete w.avail[m]; touchWeek(); render(); toast('Cleared. Moved back to “Waiting on.”'); return; }
-    a.AM=(k==='AM'||k==='both'); a.PM=(k==='PM'||k==='both'); a.manualAt=Date.now();
+    a.AM=(k==='AM'||k==='both'); a.PM=(k==='PM'||k==='both'); a.manualAt=Date.now(); a.manualBy=S.me||null;
     SVCS.forEach(sv=>{ if(!a[sv]) delete a['req'+sv]; }); touchWeek(); render(); },
   final:()=>{ if(!guard()) return; const w=editableWeek(); w.final=!w.final; w.finalAt=w.final?Date.now():null; w.finalBy=w.final?(S.me||null):null; touchWeek(); render(); toast(w.final?'Marked final. It will send Saturday at 8:30 PM.':'No longer final. It won’t send automatically.'); },
   showmap:()=>{ S.showMap=!S.showMap; S.editMap=false; render(); },

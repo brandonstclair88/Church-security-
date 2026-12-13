@@ -61,7 +61,8 @@ export async function createDb(supabase, email) {
       const r = payload.new;
       if (!r || !r.path) return;
       const mine = stamps.get(r.path);
-      if (mine && r.updated_at && new Date(r.updated_at) < new Date(mine)) return; // older echo
+      // Skip only a late echo of this device's own earlier save; never skip someone else's change.
+      if (mine && r.updated_by === email && r.updated_at && new Date(r.updated_at) < new Date(mine)) return;
       cache.set(r.path, r.data); stamps.set(r.path, r.updated_at); notify(r.path);
     })
     .subscribe();
@@ -118,6 +119,14 @@ export async function createDb(supabase, email) {
     };
   }
 
+  // Read one document straight from the server (not the cache), and refresh the cache with it.
+  async function fresh(path) {
+    const { data, error } = await supabase.from('docs').select('data,updated_at').eq('path', path).maybeSingle();
+    if (error) throw mapErr(error);
+    if (data) { cache.set(path, data.data); stamps.set(path, data.updated_at); return data.data; }
+    return undefined;
+  }
+
   function dump() {
     return [...cache.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([path, data]) => ({ path, data }));
   }
@@ -134,5 +143,5 @@ export async function createDb(supabase, email) {
     await loadAll(); notifyAll();
   }
 
-  return { doc, collection, dump, importDocs };
+  return { doc, collection, dump, importDocs, fresh };
 }
