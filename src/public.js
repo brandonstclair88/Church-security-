@@ -13,8 +13,19 @@ const ME_KEY = 'security-avail-me';
 const getMe = () => { try { return localStorage.getItem(ME_KEY) || ''; } catch { return ''; } };
 const setMe = (v) => { try { v ? localStorage.setItem(ME_KEY, v) : localStorage.removeItem(ME_KEY); } catch { /* private mode */ } };
 
-function status(a) {
+// This date's services. 'day' comes from the Service calendar (null = a normal Sunday).
+function servicesOf(info) {
+  const d = info && info.day;
+  if (d && Array.isArray(d.services)) return d.services.filter((x) => x && (x.slot === 'AM' || x.slot === 'PM')).map((x) => ({ slot: x.slot, label: (x.label || '').trim() || (x.slot === 'AM' ? 'Morning' : 'Evening') }));
+  return [{ slot: 'AM', label: 'Morning' }, { slot: 'PM', label: 'Evening' }];
+}
+function choicesFor(sv) {
+  if (sv.length === 1) { const s = sv[0].slot; return [{ key: 'in', label: 'I can serve', am: s === 'AM', pm: s === 'PM' }, { key: 'out', label: 'Can’t make it', am: false, pm: false }]; }
+  return CHOICES;
+}
+function status(a, sv) {
   if (!a || !a.answered) return { text: 'No reply', cls: '' };
+  if (sv && sv.length === 1) return a[sv[0].slot] ? { text: 'In', cls: 'med' } : { text: 'Out', cls: '' };
   if (a.AM && a.PM) return { text: 'AM + PM', cls: 'med' };
   if (a.AM) return { text: 'AM', cls: 'med' };
   if (a.PM) return { text: 'PM', cls: 'med' };
@@ -41,15 +52,16 @@ export async function renderPublic(supabase, token, toast) {
     const a = (info.avail || {})[me.id];
     const posts = info.posts || [];
     if (!a || !a.answered || !(a.AM || a.PM) || !posts.length) return '';
+    const sv = servicesOf(info);
     const sel = (svc, label) => {
-      if (!a[svc]) return '';
+      if (!a[svc] || !sv.some((x) => x.slot === svc)) return '';
       const ps = posts.filter((p) => (p.services || []).includes(svc));
       if (!ps.length) return '';
       const cur = a['req' + svc] || '';
       return `<label class="field"><span>${label}</span><select data-pubreq="${svc}"><option value="">No preference</option>${ps.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(/^\d+$/.test(p.code) ? '(' + p.code + ')' : p.code)}${p.name ? ' · ' + esc(p.name) : ''}</option>`).join('')}</select></label>`;
     };
     return `<div class="card" style="gap:10px"><strong>Request a specific post (optional)</strong>
-      ${sel('AM', 'Morning')}${sel('PM', 'Evening')}
+      ${sv.map((x) => sel(x.slot, x.label)).join('')}
       <p class="hint" style="margin:0">Requests are filled when possible.</p></div>`;
   }
 
@@ -61,21 +73,22 @@ export async function renderPublic(supabase, token, toast) {
     const members = info.members || [];
     const avail = info.avail || {};
     const me = members.find((m) => m.id === picked);
-    const head = `<div style="display:grid;gap:4px"><h2 class="sec">${esc(fmtDate(info.week))}</h2><p class="muted" style="margin:0">${me ? 'When can you serve?' : 'Tap your name, then choose when you can serve.'}</p></div>`;
+    const sv = servicesOf(info), choices = choicesFor(sv), dayName = (info.day && info.day.name) || '';
+    const head = `<div style="display:grid;gap:4px"><h2 class="sec">${dayName ? esc(dayName) + ' · ' : ''}${esc(fmtDate(info.week))}</h2>${sv.length === 1 ? `<p class="small" style="margin:0;font-weight:600">${esc(sv[0].label)}</p>` : ''}<p class="muted" style="margin:0">${me ? 'When can you serve?' : 'Tap your name, then choose when you can serve.'}</p></div>`;
     if (me) {
-      const cur = status(avail[me.id]);
+      const cur = status(avail[me.id], sv);
       view.innerHTML = `${head}
         <div class="card" style="gap:12px">
           <div class="sec-head"><strong style="font-size:17px">${esc(me.name)}</strong><button class="req-btn" data-pub="notme">Not you?</button></div>
-          <div style="display:grid;gap:8px">${CHOICES.map((c) => `<button class="btn${c.key === 'out' ? '' : ' primary'}" style="min-height:52px;font-size:16px" data-pub="choose" data-v="${c.key}">${c.label}</button>`).join('')}</div>
-          <p class="hint" style="margin:0">Current answer: <strong>${esc(cur.text)}</strong>. You can change it any time before Sunday.</p>
+          <div style="display:grid;gap:8px">${choices.map((c) => `<button class="btn${c.key === 'out' ? '' : ' primary'}" style="min-height:52px;font-size:16px" data-pub="choose" data-v="${c.key}">${c.label}</button>`).join('')}</div>
+          <p class="hint" style="margin:0">Current answer: <strong>${esc(cur.text)}</strong>. You can change it any time before the service.</p>
         </div>
         ${requestHtml(me)}
         <button class="btn block" data-pub="list">See everyone’s replies</button>`;
     } else {
       const replied = members.filter((m) => avail[m.id] && avail[m.id].answered).length;
       view.innerHTML = `${head}
-        <ul class="list">${members.map((m) => { const st = status(avail[m.id]);
+        <ul class="list">${members.map((m) => { const st = status(avail[m.id], sv);
           return `<li><button class="row tap" data-pub="pick" data-v="${esc(m.id)}"><span class="main"><span class="name">${esc(m.name)}</span></span><span class="tag ${st.cls}">${esc(st.text)}</span><span class="muted" aria-hidden="true">›</span></button></li>`; }).join('')}</ul>
         <p class="hint">${replied} of ${members.length} replied. Not on the list? Reply in the group chat instead.</p>`;
     }
@@ -98,7 +111,7 @@ export async function renderPublic(supabase, token, toast) {
     else if (act === 'notme') { picked = ''; setMe(''); draw(); }
     else if (act === 'list') { picked = ''; draw(); }
     else if (act === 'choose') {
-      const c = CHOICES.find((x) => x.key === el.dataset.v); if (!c || !picked) return;
+      const c = choicesFor(servicesOf(info)).find((x) => x.key === el.dataset.v); if (!c || !picked) return;
       view.querySelectorAll('[data-pub="choose"]').forEach((b) => { b.disabled = true; });
       const { data, error } = await supabase.rpc('avail_set', { p_token: token, p_member: picked, p_am: c.am, p_pm: c.pm });
       if (error || !data) { toast(error ? 'Couldn’t save. Check your connection and try again.' : 'This link has expired.'); }

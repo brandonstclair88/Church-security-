@@ -9,11 +9,33 @@ const DEFAULT_RULES = {AM:{inside:1,outside:1}, PM:{inside:1,outside:0}};
 function ymd(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function defaultSunday(){ const d=new Date(); d.setHours(12,0,0,0); d.setDate(d.getDate()+((7-d.getDay())%7)); return ymd(d); }
 function shiftDate(s,days){ const [y,m,dd]=s.split('-').map(Number); const d=new Date(y,m-1,dd,12); d.setDate(d.getDate()+days); return ymd(d); }
+function isSunday(s){ const [y,m,d]=s.split('-').map(Number); return new Date(y,m-1,d,12).getDay()===0; }
+// Service calendar: settings/calendar.dates[date] = {name, services:[{slot:'AM'|'PM', label}]}.
+// A Sunday with no entry has the usual morning and evening services; any other day has none.
+function calEntry(date){ const c=S.calendar&&S.calendar.dates; return c&&c[date]||null; }
+function svcList(date){
+  const e=calEntry(date);
+  if(e&&Array.isArray(e.services)) return e.services.filter(x=>x&&SVCS.includes(x.slot)).map(x=>({slot:x.slot, label:(x.label||'').trim()||SVC_NAME[x.slot]}));
+  return isSunday(date)?[{slot:'AM',label:'Morning'},{slot:'PM',label:'Evening'}]:[];
+}
+function svcsOf(date){ return svcList(date).map(x=>x.slot); }
+function svcLabel(date,slot){ const x=svcList(date).find(v=>v.slot===slot); return x?x.label:SVC_NAME[slot]; }
+function dayName(date){ const e=calEntry(date); return e&&e.name?e.name:''; }
+function serviceDates(){ const c=(S.calendar&&S.calendar.dates)||{}; return Object.keys(c).filter(d=>svcList(d).length).sort(); }
+function nextServiceDate(from,dir){
+  // Nearest Sunday or calendar date before/after `from` that has at least one service.
+  let sun=from; do{ sun=shiftDate(sun,dir); }while(!isSunday(sun));
+  while(!svcList(sun).length) { let n=sun; do{ n=shiftDate(n,dir); }while(!isSunday(n)); sun=n; }
+  const specials=serviceDates().filter(d=>dir>0?d>from:d<from).filter(d=>!isSunday(d));
+  const sp=dir>0?specials[0]:specials[specials.length-1];
+  if(!sp) return sun;
+  return dir>0?(sp<sun?sp:sun):(sp>sun?sp:sun);
+}
 function fmtDate(s,opt){ const [y,m,d]=s.split('-').map(Number); return new Date(y,m-1,d,12).toLocaleDateString(undefined,opt||{weekday:'short',month:'short',day:'numeric'}); }
 
 const S = {
   db:null, me:null, role:null, access:null, links:null, linkState:{}, signOut:null, canWrite:true, noDb:false, accessList:null,
-  loaded:{members:false,posts:false,weeks:false}, medics:[], supervisors:[],
+  loaded:{members:false,posts:false,weeks:false}, medics:[], supervisors:[], calendar:null,
   members:[], posts:[], settings:null, weeks:{}, profiles:{},
   tab:'sunday', date:defaultSunday(), mode:'avail', svc:'AM', editMap:false, layout:null, selSec:null, selPt:null, mirror:true, withDuties:false, showMap:false, dragging:false, pendingRender:false
 };
@@ -162,12 +184,14 @@ function generateAll(){
   if(!guard()) return;
   const w=editableWeek();
   const stats=historyStats(S.date);
-  w.sched.AM=genService('AM',w,stats,{});
+  const on=svcsOf(S.date);
+  w.sched.AM=on.includes('AM')?genService('AM',w,stats,{}):{};
   const am={}; Object.values(w.sched.AM).forEach(m=>{ if(m) am[m]=1; });
-  w.sched.PM=genService('PM',w,stats,am);
+  w.sched.PM=on.includes('PM')?genService('PM',w,stats,am):{};
   w.generatedAt=Date.now(); w.final=false;
+  if(!on.includes(S.svc)) S.svc=on[0]||'AM';
   touchWeek(); S.mode='sched'; render();
-  const issues=SVCS.reduce((n,s)=>n+checkService(s,w).length,0);
+  const issues=on.reduce((n,s)=>n+checkService(s,w).length,0);
   toast(issues ? 'Schedule generated. Review the warnings.' : 'Schedule generated.');
 }
 
@@ -192,7 +216,7 @@ function checkService(svc, w){
 function svcText(svc, w, withDuties){
   const posts=postsFor(svc); if(!posts.length) return '';
   const byId=memberMap(), sched=(w.sched&&w.sched[svc])||{};
-  const lines=[(svc==='AM'?'Morning':'PM')+' Assignments'];
+  const lines=[svcLabel(w.date||S.date,svc)+' Assignments'];
   posts.forEach(p=>{
     if(withDuties && lines.length>1) lines.push('');
     lines.push(label(p)+'  '+((byId[sched[p.id]]&&byId[sched[p.id]].name)||'—'));
@@ -210,7 +234,8 @@ function svcText(svc, w, withDuties){
   return lines.join('\n');
 }
 function weekText(w, withDuties){
-  let t=SVCS.map(s=>svcText(s,w,withDuties)).filter(Boolean).join('\n\n');
+  const dn=dayName(w.date||S.date);
+  let t=(dn?dn+'\n\n':'')+svcsOf(w.date||S.date).map(s=>svcText(s,w,withDuties)).filter(Boolean).join('\n\n');
   const notes=S.settings&&S.settings.notes;
   if(withDuties && notes) t+='\n\n'+notes.trim();
   return t;
@@ -221,7 +246,8 @@ const IMG_COL={bg:'#FFFFFF',room:'#F3F5F2',wall:'#56655C',sec:'#DDE4DE',secLine:
 function wrapText(t,max){ const words=String(t).split(/\s+/).filter(Boolean), out=[]; let line='';
   words.forEach(w=>{ if((line+' '+w).trim().length>max && line){ out.push(line); line=w; } else line=(line?line+' ':'')+w; }); if(line) out.push(line); return out; }
 function mapImageSvg(w){
-  return buildScheduleSvg({ week:{...w, date:w.date||S.date}, members:S.members, medics:S.medics, supervisors:S.supervisors, posts:S.posts, layout:layout() });
+  const d=w.date||S.date;
+  return buildScheduleSvg({ week:{...w, date:d}, services:svcList(d), dayName:dayName(d), members:S.members, medics:S.medics, supervisors:S.supervisors, posts:S.posts, layout:layout() });
 }
 function dutiesImageSvg(){
   const F='Helvetica, Arial, sans-serif';
@@ -303,7 +329,10 @@ function loadLink(date){
   S.links.get(date).then(t=>{ S.linkState[date]=t||null; render(); }).catch(()=>{ S.linkState[date]=null; render(); });
 }
 function weeklyMessage(date, token){
-  return `Who's available for security on ${fmtDate(date,{weekday:'long',month:'short',day:'numeric'})}? Tap your name and pick AM, PM, both, or out:\n${linkUrl(token)}`;
+  const sv=svcList(date), dn=dayName(date);
+  const when=(dn?dn+', ':'')+fmtDate(date,{weekday:'long',month:'short',day:'numeric'});
+  const how=sv.length===1?`Tap your name and say if you can serve (${sv[0].label}):`:'Tap your name and pick AM, PM, both, or out:';
+  return `Who's available for security on ${when}? ${how}\n${linkUrl(token)}`;
 }
 function linkCardHtml(w, active){
   loadLink(S.date);
@@ -344,23 +373,72 @@ function answerOf(a){
   if(!(a.answeredAt||a.manualAt||a.AM||a.PM)) return null;
   return a.AM&&a.PM?'both':a.AM?'AM':a.PM?'PM':'out';
 }
+function upcomingHtml(){
+  const today=ymd(new Date()), limit=shiftDate(today,21);
+  const list=serviceDates().filter(d=>d>=today&&d<=limit&&d!==S.date&&(!isSunday(d)||dayName(d)||svcList(d).length!==2));
+  if(!list.length) return '';
+  return `<div class="upcoming">${list.map(d=>`<button class="upc" data-act="goday" data-v="${d}"><strong>${esc(fmtDate(d))}</strong> ${esc(dayName(d)||(svcList(d).length===1?svcList(d)[0].label+' only':''))}</button>`).join('')}</div>`;
+}
+function calendarCardHtml(){
+  const today=ymd(new Date());
+  const ds=Object.keys((S.calendar&&S.calendar.dates)||{}).filter(d=>d>=shiftDate(today,-7)).sort();
+  const row=d=>{ const sv=svcList(d); const what=sv.length?sv.map(x=>`${x.label} (${SVC_NAME[x.slot].toLowerCase()} posts)`).join(' + '):'No services';
+    return `<li><button class="row tap" data-act="caledit" data-v="${d}"><span class="main"><span class="name">${esc(fmtDate(d,{weekday:'short',month:'short',day:'numeric'}))}${dayName(d)?' · '+esc(dayName(d)):''}</span><div class="sub">${esc(what)}</div></span><span class="muted" aria-hidden="true">›</span></button></li>`; };
+  return `<div class="sec-head"><h2 class="sec">Service calendar</h2>${S.canWrite?'<button class="btn" data-act="caledit" data-v="">Add a date</button>':''}</div>
+    ${ds.length?`<ul class="list">${ds.map(row).join('')}</ul>`:''}
+    <p class="hint">Sundays have a morning and evening service unless you change them here. Add holidays or other special services, or turn off a Sunday evening.</p>`;
+}
+function openCalendarSheet(date){
+  if(!guard()) return;
+  const isNew=!date; const d0=date||'';
+  const e=date?calEntry(date):null;
+  const cur=date?svcList(date):[];
+  const has=slot=>cur.some(x=>x.slot===slot);
+  const lab=slot=>{ const x=e&&e.services&&e.services.find(v=>v.slot===slot); return x&&x.label?x.label:''; };
+  openSheet(isNew?'Add a date':'Edit '+fmtDate(date), `
+    <label class="field"><span>Date</span><input type="date" id="cal-date" value="${esc(d0)}" ${isNew?'':'disabled'}></label>
+    <label class="field"><span>Name (optional)</span><input type="text" id="cal-name" value="${esc(e&&e.name||'')}" placeholder="e.g. Christmas Eve" autocomplete="off"></label>
+    <div class="field"><span>Services</span>
+      <div class="cal-svc">${chk('cal-am','Uses morning posts (1–6, DSK, OUT, OVF)',isNew?true:has('AM'))}<input type="text" id="cal-am-label" value="${esc(lab('AM'))}" placeholder="Label, e.g. Christmas Day 10:00 AM" autocomplete="off"></div>
+      <div class="cal-svc">${chk('cal-pm','Uses evening posts (1–6)',isNew?false:has('PM'))}<input type="text" id="cal-pm-label" value="${esc(lab('PM'))}" placeholder="Label, e.g. Evening 5:00 PM" autocomplete="off"></div>
+      <p class="hint" style="margin:0">Uncheck both if there’s no service that day.</p></div>
+    <div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" id="cal-save">Save</button></div>
+    ${isNew?'':'<button class="btn danger block" id="cal-del" data-confirm="Tap again to remove">Remove from calendar</button><p class="hint" style="margin:0">Removing it puts the day back to normal (a regular Sunday, or no service on other days).</p>'}`,
+  body=>{
+    const q=x=>body.querySelector(x);
+    q('#cal-save').onclick=async()=>{
+      const d=q('#cal-date').value; if(!/^\d{4}-\d{2}-\d{2}$/.test(d)){ toast('Pick a date.'); return; }
+      const services=[]; if(q('#cal-am').checked) services.push({slot:'AM',label:q('#cal-am-label').value.trim()}); if(q('#cal-pm').checked) services.push({slot:'PM',label:q('#cal-pm-label').value.trim()});
+      const dates={...((S.calendar&&S.calendar.dates)||{})}; dates[d]={name:q('#cal-name').value.trim(), services};
+      if(await write(()=>S.db.doc('settings/calendar').set({dates, updatedAt:Date.now(), updatedBy:S.me||null}))){ closeSheet(); toast('Saved.'); }
+    };
+    const del=q('#cal-del'); if(del) del.onclick=()=>armConfirm(del,async()=>{ const dates={...((S.calendar&&S.calendar.dates)||{})}; delete dates[date];
+      if(await write(()=>S.db.doc('settings/calendar').set({dates, updatedAt:Date.now(), updatedBy:S.me||null}))){ closeSheet(); toast('Removed.'); } });
+  });
+}
+
 function viewSunday(v){
   const w=week();
   const active=S.members.filter(m=>m.active!==false);
+  const dn=dayName(S.date), svl=svcList(S.date);
   const datebar=`<div class="datebar">
-    <button class="icon-btn" data-act="date" data-v="-7" aria-label="Previous Sunday">‹</button>
-    <div class="d"><strong>${esc(fmtDate(S.date))}</strong>${S.date===defaultSunday()?'<span class="small muted">This Sunday</span>':`<button class="req-btn" data-act="today">Go to this Sunday</button>`}</div>
-    <button class="icon-btn" data-act="date" data-v="7" aria-label="Next Sunday">›</button></div>`;
+    <button class="icon-btn" data-act="date" data-v="-1" aria-label="Previous service">‹</button>
+    <div class="d"><strong>${esc(fmtDate(S.date))}</strong>${dn?`<span class="small" style="color:var(--accent);font-weight:600">${esc(dn)}</span>`:''}${S.date===defaultSunday()?'<span class="small muted">This Sunday</span>':`<button class="req-btn" data-act="today">Go to this Sunday</button>`}</div>
+    <button class="icon-btn" data-act="date" data-v="1" aria-label="Next service">›</button></div>
+    ${upcomingHtml()}`;
+  if(!svl.length){ v.innerHTML=installCardHtml()+datebar+emptyBox('No service this day','Add it on the Posts tab under Service calendar if there is one.'); return; }
   if(!active.length){ v.innerHTML=datebar+emptyBox('No team members yet','Add your team in Roster, then mark who’s available here.','Go to Roster','tab','roster'); return; }
   if(!S.posts.length){ v.innerHTML=datebar+emptyBox('No posts set up yet','Add your posts and duties in Posts first.','Go to Posts','tab','posts'); return; }
 
   const answered=active.filter(m=>answerOf(w.avail&&w.avail[m.id])).length;
-  const generated=SVCS.some(sv=>Object.values((w.sched&&w.sched[sv])||{}).some(Boolean));
-  const issues=generated?SVCS.reduce((n,sv)=>n+checkService(sv,w).length,0):0;
+  const ON=svcsOf(S.date);
+  if(!ON.includes(S.svc)) S.svc=ON[0];
+  const generated=ON.some(sv=>Object.values((w.sched&&w.sched[sv])||{}).some(Boolean));
+  const issues=generated?ON.reduce((n,sv)=>n+checkService(sv,w).length,0):0;
   const cnt=sv=>{ const a=active.filter(m=>w.avail&&w.avail[m.id]&&w.avail[m.id][sv]); return `${a.length} avail · ${a.filter(m=>m.armed).length} armed`; };
   const statusPill = generated&&w.final ? '<span class="pill ok">Ready to send</span>' : !generated ? '<span class="pill">Not generated</span>' : issues ? `<span class="pill warn">${issues} to fix</span>` : '<span class="pill ok">Schedule ready</span>';
   const status=`<div class="status"><div class="status-top"><span><strong>${answered}</strong> of ${active.length} answered</span>${statusPill}</div>
-    <div class="status-sub">AM ${cnt('AM')}<span class="sep">|</span>PM ${cnt('PM')}</div></div>`;
+    <div class="status-sub">${svl.map(x=>esc(svl.length>1?x.slot:x.label)+' '+cnt(x.slot)).join('<span class="sep">|</span>')}</div></div>`;
   const steps=`<div class="steps" role="group" aria-label="Step">
     <button data-act="mode" data-v="avail" aria-pressed="${S.mode==='avail'}"><span class="num">1</span>Availability</button>
     <button data-act="mode" data-v="sched" aria-pressed="${S.mode==='sched'}"><span class="num">2</span>Schedule &amp; share</button></div>`;
@@ -371,11 +449,11 @@ function viewSunday(v){
     const row=m=>{
       const a=(w.avail&&w.avail[m.id])||{};
       const ans=answerOf(a);
-      const reqs=SVCS.filter(sv=>a['req'+sv]&&byId[a['req'+sv]]).map(sv=>sv+' '+byId[a['req'+sv]].code);
+      const reqs=ON.filter(sv=>a['req'+sv]&&byId[a['req'+sv]]).map(sv=>(ON.length>1?sv+' ':'')+byId[a['req'+sv]].code);
       const opt=(k,t)=>`<button data-act="av4" data-m="${m.id}" data-v="${k}" aria-pressed="${ans===k}" aria-label="${esc(m.name)}: ${t}">${t}</button>`;
       return `<li class="arow"><button class="aname" data-act="req" data-m="${m.id}"><span class="name">${esc(m.name)}</span>${m.armed?'<span class="dot" title="Armed" aria-label="Armed"></span>':''}
           ${(()=>{ const src=answerSource(a); const parts=[src, reqs.length?'Asked for '+reqs.join(', '):'', QUALS.filter(([k])=>m[k]).map(q=>q[2]).join(' · ')].filter(Boolean); return parts.length?`<span class="asub">${esc(parts.join(' · '))}</span>`:''; })()}</button>
-        <div class="seg4" role="group" aria-label="${esc(m.name)} availability">${opt('out','Out')}${opt('AM','AM')}${opt('PM','PM')}${opt('both','Both')}</div></li>`;
+        <div class="seg4${ON.length===1?' two':''}" role="group" aria-label="${esc(m.name)} availability">${ON.length===1?opt('out','Out')+opt(ON[0],'In'):opt('out','Out')+opt('AM','AM')+opt('PM','PM')+opt('both','Both')}</div></li>`;
     };
     const waiting=active.filter(m=>!answerOf(w.avail&&w.avail[m.id])), done=active.filter(m=>answerOf(w.avail&&w.avail[m.id]));
     body=`${showAvailLink()?linkCardHtml(w,active):''}
@@ -389,7 +467,7 @@ function viewSunday(v){
     const svc=S.svc, posts=postsFor(svc), mm=memberMap(), sched=(w.sched&&w.sched[svc])||{}, locks=(w.locks&&w.locks[svc])||{};
     const warns=checkService(svc,w);
     const any=Object.values(sched).some(Boolean);
-    const svcSeg=`<div class="seg" role="group" aria-label="Service">${SVCS.map(sv=>`<button data-act="svc" data-v="${sv}" aria-pressed="${svc===sv}">${SVC_NAME[sv]}</button>`).join('')}</div>`;
+    const svcSeg=ON.length>1?`<div class="seg" role="group" aria-label="Service">${svl.map(x=>`<button data-act="svc" data-v="${x.slot}" aria-pressed="${svc===x.slot}">${esc(x.label)}</button>`).join('')}</div>`:`<div class="small muted" style="text-align:center">${esc(svl[0].label)} · ${esc(SVC_NAME[svl[0].slot].toLowerCase())} posts</div>`;
     if(!generated){
       body=`${svcSeg}${emptyBox('No schedule yet','Mark who’s available, then generate. Locked posts and requests are kept.','Generate schedule','gen','')}`;
     } else {
@@ -468,14 +546,14 @@ function handlesSvg(s){
 function supHtml(w){
   if(!S.supervisors.length) return `<div class="card"><strong>Floor supervisor</strong><p class="hint">No floor supervisors yet. Add them under Roster, then pick who’s on duty here.</p></div>`;
   const sel=svc=>{ const cur=(w.sup&&w.sup[svc])||''; const act=S.supervisors.filter(m=>m.active!==false||m.id===cur);
-    return `<label class="field"><span>${SVC_NAME[svc]} (${svc})</span><select id="sup-sel-${svc}" data-svc="${svc}" ${S.canWrite?'':'disabled'}><option value="">— Not set —</option>${act.map(m=>`<option value="${m.id}" ${m.id===cur?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>`; };
-  return `<div class="card"><strong>Floor supervisor</strong><div class="grid2">${SVCS.map(sel).join('')}</div></div>`;
+    return `<label class="field"><span>${esc(svcLabel(S.date,svc))}</span><select id="sup-sel-${svc}" data-svc="${svc}" ${S.canWrite?'':'disabled'}><option value="">— Not set —</option>${act.map(m=>`<option value="${m.id}" ${m.id===cur?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>`; };
+  return `<div class="card"><strong>Floor supervisor</strong><div class="grid2">${svcsOf(S.date).map(sel).join('')}</div></div>`;
 }
 function medHtml(w){
   if(!S.medics.length) return `<div class="card"><strong>Medical</strong><p class="hint">No medical team yet. Add them under Roster, then pick who’s on medical here.</p></div>`;
   const sel=svc=>{ const cur=(w.med&&w.med[svc])||''; const act=S.medics.filter(m=>m.active!==false||m.id===cur);
-    return `<label class="field"><span>${SVC_NAME[svc]} (${svc})</span><select id="med-sel-${svc}" data-svc="${svc}" ${S.canWrite?'':'disabled'}><option value="">— Not set —</option>${act.map(m=>`<option value="${m.id}" ${m.id===cur?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>`; };
-  return `<div class="card"><strong>Medical on duty</strong><div class="grid2">${SVCS.map(sel).join('')}</div></div>`;
+    return `<label class="field"><span>${esc(svcLabel(S.date,svc))}</span><select id="med-sel-${svc}" data-svc="${svc}" ${S.canWrite?'':'disabled'}><option value="">— Not set —</option>${act.map(m=>`<option value="${m.id}" ${m.id===cur?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>`; };
+  return `<div class="card"><strong>Medical on duty</strong><div class="grid2">${svcsOf(S.date).map(sel).join('')}</div></div>`;
 }
 function mapHtml(svc, sched, withNames=true){
   const seats=postsFor(svc).filter(p=>p.seat);
@@ -620,7 +698,7 @@ function viewRoster(v){
 function viewPosts(v){
   const R=rules(), st=S.settings||{};
   const group=svc=>{ const ps=postsFor(svc); return `<div class="sec-head"><h2 class="sec">${SVC_NAME[svc]} posts · ${ps.length}</h2></div>${ps.length?`<ul class="list">${ps.map(p=>`<li><button class="row tap" data-act="post" data-v="${p.id}"><span class="code">${esc(label(p))}</span><span class="main"><span class="name">${esc(p.name||p.code)}</span><span class="tags"><span class="tag">${esc(p.zone||'inside')}</span>${needsArmed(p,svc)?'<span class="tag armed">Armed</span>':''}</span><div class="sub">${p.updatedAt?edited(p.updatedAt,p.updatedBy):(p.duties?'':'No duties written yet')}</div></span><span class="muted" aria-hidden="true">›</span></button></li>`).join('')}</ul>`:`<p class="hint">No ${SVC_NAME[svc].toLowerCase()} posts yet.</p>`}`; };
-  v.innerHTML=`<div class="sec-head"><h2 class="sec">Posts & duties</h2>${S.canWrite?'<button class="btn primary" data-act="post" data-v="">Add post</button>':''}</div>
+  v.innerHTML=`${calendarCardHtml()}<div class="sec-head"><h2 class="sec">Posts & duties</h2>${S.canWrite?'<button class="btn primary" data-act="post" data-v="">Add post</button>':''}</div>
     <div class="card"><div class="sec-head"><strong>Armed coverage</strong>${S.canWrite?'<button class="req-btn" data-act="rules">Edit</button>':''}</div>
       <div class="small">${SVCS.map(sv=>{ const ap=postsFor(sv).filter(p=>needsArmed(p,sv)).map(label); const r=R[sv]; const mins=[r.inside?r.inside+' inside':'',r.outside?r.outside+' outside':''].filter(Boolean).join(', ');
         return `<strong>${SVC_NAME[sv]}:</strong> ${ap.length?'armed at '+esc(ap.join(', ')):'no armed posts set'}${mins?` · at least ${mins}`:''}`; }).join('<br>')}</div></div>
@@ -659,7 +737,7 @@ function openAssignSheet(pid){
   const opt=m=>`<option value="${m.id}" ${sched[pid]===m.id?'selected':''}>${esc(m.name)}${m.armed?' · armed':''}${qualText(m)?' · '+esc(qualText(m)):''}${where[m.id]&&sched[pid]!==m.id?' (now '+esc(where[m.id])+')':''}</option>`;
   const duties=(svc==='PM'&&p.dutiesPM)?p.dutiesPM:p.duties;
   const notes=S.settings&&S.settings.notes;
-  openSheet(label(p)+' · '+SVC_NAME[svc], `
+  openSheet(label(p)+' · '+svcLabel(S.date,svc), `
     ${p.name?`<div class="small muted">${esc(p.name)} · ${esc(p.zone||'inside')}${needsArmed(p,svc)?' · armed post':''}</div>`:''}
     ${duties?`<p class="duties">${esc(duties)}</p>`:'<p class="hint">No duties written for this post yet.</p>'}
     ${notes?`<p class="duties small muted">${esc(notes)}</p>`:''}
@@ -680,11 +758,11 @@ function openAssignSheet(pid){
 function openRequestSheet(mid){
   const m=S.members.find(x=>x.id===mid); if(!m||!guard()) return;
   const a=(week().avail||{})[mid]||{};
-  const sel=svc=>`<label class="field"><span>${SVC_NAME[svc]} request</span><select id="rq-${svc}"><option value="">No request</option>${postsFor(svc).map(p=>`<option value="${p.id}" ${a['req'+svc]===p.id?'selected':''}>${esc(label(p))} ${esc(p.name||'')}</option>`).join('')}</select></label>`;
-  openSheet(m.name, `<p class="hint">The generator fills requests first, as long as they don’t break armed coverage.</p>${sel('AM')}${sel('PM')}
+  const sel=svc=>`<label class="field"><span>${esc(svcLabel(S.date,svc))} request</span><select id="rq-${svc}"><option value="">No request</option>${postsFor(svc).map(p=>`<option value="${p.id}" ${a['req'+svc]===p.id?'selected':''}>${esc(label(p))} ${esc(p.name||'')}</option>`).join('')}</select></label>`;
+  openSheet(m.name, `<p class="hint">The generator fills requests first, as long as they don’t break armed coverage.</p>${svcsOf(S.date).map(sel).join('')}
     <div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" id="rq-save">Save</button></div>`,
   body=>{ body.querySelector('#rq-save').onclick=()=>{ const w=editableWeek(); w.avail[mid]=w.avail[mid]||{};
-    SVCS.forEach(s=>{ const v=body.querySelector('#rq-'+s).value; if(v){ w.avail[mid]['req'+s]=v; w.avail[mid][s]=true; } else delete w.avail[mid]['req'+s]; });
+    svcsOf(S.date).forEach(s=>{ const v=body.querySelector('#rq-'+s).value; if(v){ w.avail[mid]['req'+s]=v; w.avail[mid][s]=true; } else delete w.avail[mid]['req'+s]; });
     touchWeek(); closeSheet(); render(); }; });
 }
 
@@ -885,8 +963,10 @@ function openAccessSheet(){
 /* ---------- actions ---------- */
 const ACTS={
   tab:el=>{ flushWeek(); flushLayout(); S.tab=el.dataset.v; S.editMap=false; S.selSec=null; if(S.tab==='roster') loadAccess(); render(); scrollTo(0,0); },
-  date:el=>{ flushWeek(); S.date=shiftDate(S.date,Number(el.dataset.v)); render(); },
-  today:()=>{ flushWeek(); S.date=defaultSunday(); render(); },
+  date:el=>{ flushWeek(); S.date=nextServiceDate(S.date,Number(el.dataset.v)); if(!svcsOf(S.date).includes(S.svc)) S.svc=svcsOf(S.date)[0]||'AM'; render(); },
+  caledit:el=>openCalendarSheet(el.dataset.v||''),
+  goday:el=>{ flushWeek(); S.date=el.dataset.v; S.svc=svcsOf(S.date)[0]||'AM'; S.mode='avail'; render(); scrollTo(0,0); },
+  today:()=>{ flushWeek(); S.date=defaultSunday(); if(!svcsOf(S.date).includes(S.svc)) S.svc=svcsOf(S.date)[0]||'AM'; render(); },
   openweek:el=>{ flushWeek(); S.date=el.dataset.v; S.tab='sunday'; S.mode='sched'; render(); scrollTo(0,0); },
   mode:el=>{ S.mode=el.dataset.v; S.editMap=false; render(); },
   svc:el=>{ S.svc=el.dataset.v; render(); },
@@ -1093,6 +1173,14 @@ export function start(ctx){
   db.collection('supervisors').onSnapshot(snap=>{ S.supervisors=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||'').localeCompare(b.name||'')); render(); }, onErr);
   db.collection('medics').onSnapshot(snap=>{ S.medics=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||'').localeCompare(b.name||'')); render(); }, onErr);
   db.collection('posts').onSnapshot(snap=>{ S.posts=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.order??99)-(b.order??99)); S.loaded.posts=true; render(); if(!S.tourChecked&&S.loaded.members){ S.tourChecked=true; maybeAutoTour(); } }, onErr);
+  db.doc('settings/calendar').onSnapshot(snap=>{ S.calendar=snap.exists?snap.data():null;
+    // One-time starter entries for Christmas 2026 (from the church website). Editable on the Posts tab.
+    if(!snap.exists && !S.calSeeded && ymd(new Date())<'2026-12-28'){ S.calSeeded=true;
+      write(()=>db.doc('settings/calendar').set({ dates:{
+        '2026-12-24':{name:'Christmas Eve', services:[{slot:'AM',label:'Christmas Eve 5:00 PM'}]},
+        '2026-12-25':{name:'Christmas Day', services:[{slot:'AM',label:'Christmas Day 10:00 AM'}]},
+        '2026-12-27':{name:'No evening service', services:[{slot:'AM',label:'Morning 10:30 AM'}]} }, updatedAt:Date.now(), updatedBy:S.me||null })); }
+    render(); }, onErr);
   db.doc('settings/team').onSnapshot(snap=>{ S.settings=snap.exists?snap.data():{}; render(); }, onErr);
   db.doc('settings/map').onSnapshot(snap=>{ if(layoutDirty()||S.dragging) return; const dd=snap.exists?snap.data():null; S.layout=(dd&&dd.v===2&&Array.isArray(dd.shapes))?dd:null; render(); }, onErr);
   db.collection('weeks').onSnapshot(snap=>{ const next={}; snap.docs.forEach(d=>{ next[d.id]={...d.data(), date:d.id}; }); if(isDirty(S.date)&&S.weeks[S.date]) next[S.date]=S.weeks[S.date]; S.weeks=next; S.loaded.weeks=true; render(); }, onErr);

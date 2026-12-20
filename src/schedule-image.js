@@ -38,8 +38,12 @@ function fmtDate(s) {
   return new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-export function buildScheduleSvg({ week, members, medics, supervisors, posts, layout, style = 'full' }) {
-  if (style === 'table') return buildTableSvg({ week, members, medics, supervisors, posts });
+// services: optional [{slot:'AM'|'PM', label}] for this date; dayName: optional title such as 'Christmas Eve'.
+export function buildScheduleSvg({ week, members, medics, supervisors, posts, layout, style = 'full', services, dayName }) {
+  const allow = Array.isArray(services) ? services.map((x) => x.slot) : SVCS;
+  const svcTitle = (svc) => { const x = Array.isArray(services) && services.find((v) => v.slot === svc); return x && x.label ? x.label : SVC_NAME[svc] + ' service (' + svc + ')'; };
+  const head = (date) => 'Security posts · ' + (dayName ? dayName + ' · ' : '') + fmtDate(date);
+  if (style === 'table') return buildTableSvg({ week, members, medics, supervisors, posts, allow, svcTitle, head });
   const w = week || {};
   const L = layout && layout.v === 2 && Array.isArray(layout.shapes) ? layout : DEFAULT_LAYOUT;
   const mm = {}; (members || []).forEach((m) => { mm[m.id] = m; });
@@ -60,15 +64,15 @@ export function buildScheduleSvg({ week, members, medics, supervisors, posts, la
     const lbl = sh.label && (sh.kind === 'stage' || sh.kind === 'section') ? `<text x="${c[0].toFixed(0)}" y="${(c[1] + 3.5).toFixed(0)}" text-anchor="middle" font-family="${F}" font-size="10" font-weight="700" letter-spacing="2" fill="${COL.muted}">${esc(String(sh.label).toUpperCase())}</text>` : '';
     return `<polygon points="${pts}" ${st}/>${lbl}`;
   }).join('');
-  const svcs = SVCS.filter((sv) => postsFor(sv).length && Object.values((w.sched && w.sched[sv]) || {}).some(Boolean));
+  const svcs = SVCS.filter((sv) => allow.includes(sv) && postsFor(sv).length && Object.values((w.sched && w.sched[sv]) || {}).some(Boolean));
   let y = 0, out = '';
   const T = (x, yy, txt, size, weight, fill, anchor) => `<text x="${x}" y="${yy}" font-family="${F}" font-size="${size}" font-weight="${weight || 400}" fill="${fill || COL.ink}"${anchor ? ` text-anchor="${anchor}"` : ''}>${esc(txt)}</text>`;
   const rule = () => { y += 10; out += `<line x1="16" y1="${y}" x2="${VB.w - 16}" y2="${y}" stroke="${COL.rule}" stroke-width="0.5"/>`; y += 18; };
   const chip = (t) => `<rect x="16" y="${y - 13}" width="34" height="18" rx="4" fill="${COL.chip}"/>` + T(33, y, t, 11, 700, COL.ink, 'middle');
-  y += 26; out += T(16, y, 'Security posts · ' + fmtDate(w.date), 16, 700); y += 8;
+  y += 26; out += T(16, y, head(w.date), 16, 700); y += 8;
   svcs.forEach((svc) => {
     const sched = (w.sched && w.sched[svc]) || {}, ps = postsFor(svc);
-    y += 24; out += `<rect x="0" y="${y - 17}" width="${VB.w}" height="24" fill="${COL.chip}"/>` + T(16, y, SVC_NAME[svc] + ' service (' + svc + ')', 14, 700);
+    y += 24; out += `<rect x="0" y="${y - 17}" width="${VB.w}" height="24" fill="${COL.chip}"/>` + T(16, y, svcTitle(svc), 14, 700);
     y += 8;
     const seats = ps.filter((p) => p.seat);
     if (seats.length) {
@@ -97,17 +101,17 @@ export function buildScheduleSvg({ week, members, medics, supervisors, posts, la
 }
 
 // Compact table: no map. One row per post, Morning and Evening side by side.
-function buildTableSvg({ week, members, medics, supervisors, posts }) {
+function buildTableSvg({ week, members, medics, supervisors, posts, allow = SVCS, svcTitle, head }) {
   const w = week || {};
   const mm = {}; (members || []).forEach((m) => { mm[m.id] = m; });
   const all = [...(posts || [])].sort((a, b) => (a.order ?? 99) - (b.order ?? 99))
     .filter((p) => SVCS.some((sv) => (p.services || []).includes(sv)));
   const has = (sv) => Object.values((w.sched && w.sched[sv]) || {}).some(Boolean);
-  const svcs = SVCS.filter(has);
+  const svcs = SVCS.filter((sv) => allow.includes(sv) && has(sv));
   const medicName = (svc) => { const id = w.med && w.med[svc]; const m = id && (medics || []).find((x) => x.id === id); return m ? m.name : ''; };
   const T = (x, yy, txt, size, weight, fill, anchor) => `<text x="${x}" y="${yy}" font-family="${F}" font-size="${size}" font-weight="${weight || 400}" fill="${fill || COL.ink}"${anchor ? ` text-anchor="${anchor}"` : ''}>${esc(txt)}</text>`;
   const X0 = 16, XC = 70, colW = (VB.w - XC - 16) / Math.max(1, svcs.length);
-  let y = 26, out = T(X0, y, 'Security posts · ' + fmtDate(w.date), 16, 700);
+  let y = 26, out = T(X0, y, head ? head(w.date) : 'Security posts · ' + fmtDate(w.date), 16, 700);
   y += 22;
   out += `<rect x="0" y="${y - 16}" width="${VB.w}" height="24" fill="${COL.chip}"/>` + T(X0, y, 'Post', 11, 700, COL.muted);
   svcs.forEach((sv, i) => { out += T(XC + i * colW, y, SVC_NAME[sv].toUpperCase(), 11, 700, COL.muted); });

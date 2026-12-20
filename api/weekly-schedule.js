@@ -15,6 +15,11 @@ const FONTS = [
   fileURLToPath(new URL('./_fonts/IBMPlexSans-700.ttf', import.meta.url)),
 ];
 
+function svcListFor(cal, date) {
+  const e = cal && cal.dates && cal.dates[date];
+  if (e && Array.isArray(e.services)) return e.services.filter((x) => x && (x.slot === 'AM' || x.slot === 'PM')).map((x) => ({ slot: x.slot, label: (x.label || '').trim() || (x.slot === 'AM' ? 'Morning' : 'Evening') }));
+  return [{ slot: 'AM', label: 'Morning' }, { slot: 'PM', label: 'Evening' }];
+}
 function upcomingSunday(now = new Date()) {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(now);
   const d = new Date(today + 'T12:00:00Z');
@@ -50,8 +55,10 @@ export default async function handler(req, res) {
     const rows = await dr.json();
     const list = (c) => rows.filter((r) => r.coll === c).map((r) => ({ id: r.doc_id, ...r.data }));
     const map = (rows.find((r) => r.path === 'settings/map') || {}).data;
+    const cal = (rows.find((r) => r.path === 'settings/calendar') || {}).data;
+    const dn = (cal && cal.dates && cal.dates[week] && cal.dates[week].name) || '';
 
-    const { svg } = buildScheduleSvg({ week: { ...w, date: week }, members: list('members'), medics: list('medics'), supervisors: list('supervisors'), posts: list('posts'), layout: map });
+    const { svg } = buildScheduleSvg({ week: { ...w, date: week }, members: list('members'), medics: list('medics'), supervisors: list('supervisors'), posts: list('posts'), layout: map, services: svcListFor(cal, week), dayName: dn });
     const png = new Resvg(svg, { font: { fontFiles: FONTS, loadSystemFonts: false, defaultFontFamily: 'IBM Plex Sans' } }).render().asPng();
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Content-Disposition', `inline; filename="security-schedule-${week}.png"`);

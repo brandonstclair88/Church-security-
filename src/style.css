@@ -242,3 +242,12 @@ input, select, textarea { font-size: 16px !important; }
 .readybar{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px}
 .readybar.on{border-color:var(--accent);background:var(--accent-soft)}
 .readybar .btn{flex:0 0 auto}
+
+/* service calendar */
+.seg4.two{grid-template-columns:repeat(2,auto)}
+.seg4.two button{min-width:58px}
+.upcoming{display:flex;gap:6px;flex-wrap:wrap}
+.upc{border:1px solid var(--accent);background:var(--accent-soft);color:var(--fg);border-radius:999px;padding:6px 12px;font-size:13px}
+.upc strong{font-weight:600}
+.cal-svc{display:grid;gap:6px;padding:6px 0}
+.cal-svc input[type=text]{width:100%;min-height:42px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}

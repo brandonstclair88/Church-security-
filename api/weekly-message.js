@@ -11,6 +11,11 @@ import crypto from 'node:crypto';
 const TZ = 'America/Los_Angeles';
 const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
+function svcListFor(cal, date) {
+  const e = cal && cal.dates && cal.dates[date];
+  if (e && Array.isArray(e.services)) return e.services.filter((x) => x && (x.slot === 'AM' || x.slot === 'PM')).map((x) => ({ slot: x.slot, label: (x.label || '').trim() || (x.slot === 'AM' ? 'Morning' : 'Evening') }));
+  return [{ slot: 'AM', label: 'Morning' }, { slot: 'PM', label: 'Evening' }];
+}
 function upcomingSunday(now = new Date()) {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(now); // YYYY-MM-DD
   const d = new Date(today + 'T12:00:00Z');
@@ -38,12 +43,17 @@ export default async function handler(req, res) {
   const site = String(process.env.SITE_URL || 'https://church-security-dun.vercel.app').replace(/\/+$/, '');
 
   try {
-    const s = await fetch(`${base}/rest/v1/docs?path=eq.settings/team&select=data`, { headers });
+    const s = await fetch(`${base}/rest/v1/docs?path=in.(settings/team,settings/calendar)&select=path,data`, { headers });
     if (!s.ok) return say(502, 'Supabase refused the request (' + s.status + '). Check that SUPABASE_SERVICE_ROLE_KEY is the secret key, not the publishable one.');
     const rows = await s.json();
-    if (!(rows[0] && rows[0].data && rows[0].data.availLink)) return say(200, 'The group chat link is turned off in the app (Roster tab), so nothing is sent.');
+    const team = (rows.find((r) => r.path === 'settings/team') || {}).data;
+    const cal = (rows.find((r) => r.path === 'settings/calendar') || {}).data;
+    if (!(team && team.availLink)) return say(200, 'The group chat link is turned off in the app (Roster tab), so nothing is sent.');
 
     const week = upcomingSunday();
+    const sv = svcListFor(cal, week);
+    if (!sv.length) return say(200, `No services are set for ${week} in the Service calendar, so nothing is sent.`);
+    const dn = (cal && cal.dates && cal.dates[week] && cal.dates[week].name) || '';
     const nowIso = new Date().toISOString();
     const f = await fetch(`${base}/rest/v1/avail_links?week=eq.${week}&expires_at=gt.${encodeURIComponent(nowIso)}&select=token&order=created_at.desc&limit=1`, { headers });
     if (!f.ok) return say(502, 'Supabase refused the request (' + f.status + '). Check that SUPABASE_SERVICE_ROLE_KEY is the secret key, not the publishable one.');
@@ -57,7 +67,8 @@ export default async function handler(req, res) {
     }
     const when = new Date(week + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' });
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    return res.status(200).send(`Who's available for security on ${when}? Tap your name and pick AM, PM, both, or out:\n${site}/?a=${encodeURIComponent(t)}`);
+    const how = sv.length === 1 ? `Tap your name and say if you can serve (${sv[0].label}):` : 'Tap your name and pick AM, PM, both, or out:';
+    return res.status(200).send(`Who's available for security on ${dn ? dn + ', ' : ''}${when}? ${how}\n${site}/?a=${encodeURIComponent(t)}`);
   } catch (e) {
     return say(502, 'Error: ' + (e && e.message ? e.message : String(e)));
   }
